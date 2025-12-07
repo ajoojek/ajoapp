@@ -1,0 +1,110 @@
+name: AJO Deploy Workflow
+
+on:
+  push:
+    branches:
+      - main
+      - production
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Laravel App to Hosting
+    runs-on: ubuntu-latest
+
+    steps:
+      # ---------------------------------------------------
+      # 1. Checkout Repo
+      # ---------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      # ---------------------------------------------------
+      # 2. Setup PHP
+      # ---------------------------------------------------
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mbstring, mysql, pdo, tokenizer, xml, intl
+          coverage: none
+
+      # ---------------------------------------------------
+      # 3. Install Composer Dependencies
+      # ---------------------------------------------------
+      - name: Install Composer
+        run: |
+          composer install --no-dev --optimize-autoloader
+
+      # ---------------------------------------------------
+      # 4. Build Frontend (Laravel 10 only)
+      # ---------------------------------------------------
+      - name: Install Node & Build Vite
+        if: env.LARAVEL_VERSION == '10'
+        uses: actions/setup-node@v3
+        with:
+          node-version: "18"
+
+      - name: Build assets
+        if: env.LARAVEL_VERSION == '10'
+        run: |
+          npm install
+          npm run build
+
+      # ---------------------------------------------------
+      # 5. Prepare Laravel for Deployment
+      # ---------------------------------------------------
+      - name: Prepare App
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan config:clear
+          php artisan route:clear
+          php artisan view:clear
+          php artisan optimize
+
+      # ---------------------------------------------------
+      # 6. Upload to Hosting using FTP
+      # ---------------------------------------------------
+      - name: Upload to Hosting via FTP
+        uses: SamKirkland/FTP-Deploy-Action@4.3.3
+        with:
+          server: ${{ secrets.FTP_HOST }}
+          username: ${{ secrets.FTP_USER }}
+          password: ${{ secrets.FTP_PASS }}
+          protocol: ftp
+          local-dir: "./"
+          server-dir: "/public_html/"
+          exclude: |
+            **/.git*
+            **/node_modules/**
+            **/vendor/**  
+            storage/framework/views/*
+            storage/logs/*
+            .github/
+
+      # ---------------------------------------------------
+      # 7. Upload vendor folder separately (optional)
+      # ---------------------------------------------------
+      - name: Upload vendor folder
+        uses: SamKirkland/FTP-Deploy-Action@4.3.3
+        with:
+          server: ${{ secrets.FTP_HOST }}
+          username: ${{ secrets.FTP_USER }}
+          password: ${{ secrets.FTP_PASS }}
+          protocol: ftp
+          local-dir: "./vendor/"
+          server-dir: "/public_html/vendor/"
+
+      # ---------------------------------------------------
+      # 8. Run database migration remotely (optional)
+      # ---------------------------------------------------
+      - name: Skip migration if disabled
+        if: env.MIGRATE != 'true'
+        run: echo "Migration skipped."
+
+      - name: Run remote migration
+        if: env.MIGRATE == 'true'
+        run: |
+          echo "Running migration via webhook..."
+          curl -X GET "${{ secrets.APP_URL }}/artisan-migrate?token=${{ secrets.MIGRATE_TOKEN }}"
